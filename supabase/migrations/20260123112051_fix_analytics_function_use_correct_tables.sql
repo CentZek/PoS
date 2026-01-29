@@ -1,0 +1,62 @@
+/*
+  # Fix Analytics Function to Use Correct Tables
+  
+  ## Overview
+  Fixes the analytics function to:
+  1. Use the correct table names (receipt_items and receipts, not sale_items and sales)
+  2. Remove hardcoded ORDER BY clause to allow frontend sorting
+  
+  ## Changes
+  - Recreates `get_product_sales_analytics` with correct table references
+  - Removes ORDER BY clause so frontend can control sorting
+  - Uses receipt_items (not sale_items) and receipts (not sales)
+*/
+
+DROP FUNCTION IF EXISTS get_product_sales_analytics(UUID, TIMESTAMPTZ, TIMESTAMPTZ, UUID, UUID, INTEGER, INTEGER);
+
+CREATE OR REPLACE FUNCTION get_product_sales_analytics(
+  p_location_id UUID DEFAULT NULL,
+  p_start_date TIMESTAMPTZ DEFAULT NULL,
+  p_end_date TIMESTAMPTZ DEFAULT NULL,
+  p_item_id UUID DEFAULT NULL,
+  p_category_id UUID DEFAULT NULL,
+  p_start_hour INTEGER DEFAULT NULL,
+  p_end_hour INTEGER DEFAULT NULL
+)
+RETURNS TABLE(
+  item_id UUID,
+  item_name TEXT,
+  category_id UUID,
+  total_quantity BIGINT,
+  total_revenue NUMERIC,
+  transaction_count BIGINT,
+  avg_unit_price NUMERIC
+) AS $$
+BEGIN
+  RETURN QUERY
+  SELECT 
+    ri.item_id,
+    ri.item_name,
+    ri.category_id,
+    SUM(ri.quantity)::BIGINT as total_quantity,
+    SUM(ri.subtotal)::NUMERIC as total_revenue,
+    COUNT(DISTINCT ri.receipt_id)::BIGINT as transaction_count,
+    AVG(ri.unit_price)::NUMERIC as avg_unit_price
+  FROM receipt_items ri
+  INNER JOIN receipts r ON ri.receipt_id = r.id
+  WHERE 
+    (p_location_id IS NULL OR r.location_id = p_location_id)
+    AND (p_start_date IS NULL OR r.sale_date >= p_start_date)
+    AND (p_end_date IS NULL OR r.sale_date <= p_end_date)
+    AND (p_item_id IS NULL OR ri.item_id = p_item_id)
+    AND (p_category_id IS NULL OR ri.category_id = p_category_id)
+    AND (p_start_hour IS NULL OR EXTRACT(HOUR FROM r.sale_date)::INTEGER >= p_start_hour)
+    AND (p_end_hour IS NULL OR EXTRACT(HOUR FROM r.sale_date)::INTEGER <= p_end_hour)
+    AND r.status = 'completed'
+  GROUP BY ri.item_id, ri.item_name, ri.category_id;
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+
+GRANT EXECUTE ON FUNCTION get_product_sales_analytics TO authenticated;
+
+COMMENT ON FUNCTION get_product_sales_analytics IS 'Get aggregated sales data by product with optional hour filtering. Frontend controls sorting.';
